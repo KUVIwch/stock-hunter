@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.dingtalk
+.pushplus
+.webhook
+test_result.txt
+*.tmp
+.claude/
+.omc/
