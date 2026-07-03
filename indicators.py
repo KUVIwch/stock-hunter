@@ -3,7 +3,16 @@
 不依赖任何外部 API，纯本地计算
 """
 import math
+import sys
 from typing import Optional
+
+# Windows 终端 UTF-8 编码修复
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 
 def ema(data: list[float], period: int) -> list[float]:

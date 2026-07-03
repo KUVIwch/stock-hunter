@@ -4,7 +4,16 @@
 import json
 import urllib.request
 import os
+import sys
 from datetime import datetime
+
+# Windows 终端 UTF-8 编码修复
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 
 def send_dingtalk(webhook_url: str, title: str, content: str) -> bool:
@@ -36,60 +45,139 @@ def send_dingtalk(webhook_url: str, title: str, content: str) -> bool:
 
 
 def build_report_md(report: dict, mode: str) -> str:
-    """生成钉钉 Markdown 格式报告"""
+    """生成钉钉 Markdown 格式报告 — 口语化风格"""
     rt = report.get("实时", {})
     ind = report.get("指标", {})
     cl = report.get("Checklist", {})
     sentiment = report.get("情绪", {})
-
-    mode_names = {
-        "pre": "盘前扫描", "midday": "午盘简报",
-        "close": "收盘日报", "intraday": "盘中预警", "manual": "手动检查"
-    }
-
-    lines = [
-        f"## {mode_names.get(mode, mode)} — {report['标的']}",
-        f"###### {report['时间']}  ",
-    ]
-
-    if rt:
-        direction = "跌" if rt["涨跌幅"] < 0 else "涨"
-        lines.append(f"**现价: {rt['现价']:.2f}**（{direction}{rt['涨跌幅']:+.2f}%）  ")
-        lines.append(f"成交: {rt['成交量手']:,}手 | 换手: {rt['换手率']:.2f}%  ")
-
-    lines.append("")
-    lines.append(f"### {cl.get('总分', '?')} → {cl.get('建议', '?')}")
-    lines.append("")
-
-    for sig in cl.get("信号", []):
-        icon = {"✅": "✓", "❌": "✗", "⚠️": "△"}.get(sig["状态"], sig["状态"])
-        lines.append(f"- {icon} **{sig['名称']}**: {sig['说明']}  ")
-
-    lines.append("")
-    lines.append("---")
-    lines.append("")
-
+    fund_data = ind.get("资金", {})
+    chip = ind.get("筹码", {})
     boll = ind.get("布林带", {})
     macd = ind.get("MACD", {})
-    chip = ind.get("筹码", {})
-    fund_data = ind.get("资金", {})
+    trend = ind.get("趋势", {})
 
-    lines.append(f"布林: {boll.get('位置%B', '?')}% | MACD: {macd.get('柱向', '?')}({macd.get('信号天数', '?')}天前)  ")
-    lines.append(f"获利盘: {chip.get('获利盘比例', '?')}% | 偏离中枢: {chip.get('价格偏离中枢', '?')}%  ")
+    mode_names = {
+        "pre": "盘前瞄一眼", "midday": "午间播报",
+        "close": "收盘交作业", "intraday": "盘中弹窗", "manual": "手动查岗"
+    }
+    mode_name = mode_names.get(mode, mode)
+
+    # 按状态给信号分组
+    passed, warning, failed = [], [], []
+    for sig in cl.get("信号", []):
+        s = sig["状态"]
+        item = f"  {sig['名称']}：{sig['说明']}"
+        if s == "✅":
+            passed.append(item)
+        elif s == "⚠️":
+            warning.append(item)
+        else:
+            failed.append(item)
+
+    # ── 拼接 ──
+    lines = []
+
+    # 头部
+    lines.append(f"## {mode_name} · {report['标的']}")
+    lines.append(f"> {report['时间']}")
+
+    # 盘面快照
+    if rt:
+        chg = rt["涨跌幅"]
+        dir_word = "📉 跌了" if chg < 0 else "📈 涨了"
+        lines.append("")
+        lines.append(
+            f"现在 **{rt['现价']:.2f}**，{dir_word} {abs(chg):.2f}%，"
+            f"换手 {rt['换手率']:.2f}%  "
+        )
+        # 量比
+        vol_ratio = ind.get("量价", {}).get("量比", 0)
+        shrink_desc = _shrink_talk(vol_ratio)
+        if shrink_desc:
+            lines.append(f"今天量{shrink_desc}  ")
+
+    # 评分
+    lines.append("")
+    lines.append(f"### {cl.get('总分', '?')}  {cl.get('建议', '?')}")
+
+    # 好消息
+    if passed:
+        lines.append("")
+        lines.append("**拿到分的 👇**")
+        lines.extend(passed)
+
+    # 差口气
+    if warning:
+        lines.append("")
+        lines.append("**差一点就触发的 👇**")
+        lines.extend(warning)
+
+    # 还不够
+    if failed:
+        names = [sig["名称"] for sig in cl.get("信号", []) if sig["状态"] == "❌"]
+        if names:
+            lines.append("")
+            lines.append(f"还没到的：{' · '.join(names)}  ")
+
+    # 底部速览
+    lines.append("")
+    lines.append("---")
+
+    parts = []
+    if fund_data:
+        main5 = fund_data.get("近5日主力净流入", 0)
+        parts.append(f"主力5日 {'流入' if main5 >= 0 else '流出'} {abs(main5):.2f} 亿")
+
+    if chip:
+        profit = chip.get("获利盘比例", 50)
+        parts.append(f"获利盘 {profit}%")
+
+    if boll:
+        pct_b = boll.get("位置%B")
+        if pct_b is not None:
+            parts.append(f"布林位置 {pct_b}%")
+
+    if macd:
+        parts.append(f"MACD {macd.get('柱向', '?')}")
 
     if sentiment and "error" not in sentiment:
-        lines.append(f"情绪: 看涨{sentiment.get('看涨比例', '?')}% vs 看跌{sentiment.get('看跌比例', '?')}%  ")
+        bull_pct = sentiment.get("看涨比例", 50)
+        if bull_pct > 50:
+            parts.append(f"散户偏乐观 {bull_pct:.0f}%")
+        else:
+            parts.append(f"散户偏悲观 {100 - sentiment.get('看跌比例', 50):.0f}%")
 
-    if fund_data:
-        lines.append(f"5日主力: {fund_data.get('近5日主力净流入', 0):+.2f}亿 | 5日小单: {fund_data.get('近5日小单净流入', 0):+.2f}亿  ")
+    if trend:
+        chg5 = trend.get("5日涨跌", 0)
+        if chg5 != 0:
+            parts.append(f"5日 {'涨' if chg5 >= 0 else '跌'} {abs(chg5):.1f}%")
+
+    lines.append("  ".join(parts))
 
     if report.get("错误"):
-        lines.append(f"\n⚠ {', '.join(report['错误'])}  ")
+        lines.append(f"\n⚠ 部分数据获取失败：{', '.join(report['错误'])}  ")
 
     lines.append("")
-    lines.append("> Stock Hunter 自动发送")
+    lines.append("> 🤖 自动盯盘，不构成投资建议")
 
     return "\n".join(lines)
+
+
+def _shrink_talk(ratio: float) -> str:
+    """把量比转成口语描述"""
+    if ratio <= 0:
+        return ""
+    if ratio < 0.3:
+        return "极度萎缩，只有平时的三成都不到"
+    if ratio < 0.5:
+        return f"很小（量比 {ratio:.2f}），连平时一半都不到"
+    if ratio < 0.7:
+        return f"偏小（量比 {ratio:.2f}）"
+    if ratio < 1.3:
+        return ""  # 正常不说
+    if ratio < 2.0:
+        return f"偏大（量比 {ratio:.2f}）"
+    return f"很大（量比 {ratio:.2f}），成交异常活跃"
 
 
 def get_webhook_url() -> str:

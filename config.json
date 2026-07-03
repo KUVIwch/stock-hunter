@@ -1,5 +1,15 @@
 {
     "stock_code": "601126",
     "stock_name": "四方股份",
-    "market": 1
+    "market": 1,
+    "schedule": {
+        "pre": "09:25",
+        "midday": "11:30",
+        "close": "15:05",
+        "intraday_am_start": "09:30",
+        "intraday_am_end": "11:30",
+        "intraday_pm_start": "13:00",
+        "intraday_pm_end": "15:00",
+        "intraday_interval": 5
+    }
 }

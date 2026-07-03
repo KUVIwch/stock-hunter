@@ -8,6 +8,14 @@ import sys
 import time
 from datetime import datetime
 
+# Windows 终端 UTF-8 编码修复
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 # ============================================================
 #  底层 HTTP 工具
 # ============================================================

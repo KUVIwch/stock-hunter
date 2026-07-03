@@ -6,6 +6,14 @@ import os
 import json
 from datetime import datetime, time as dtime
 
+# Windows 终端 UTF-8 编码修复
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PYTHON = os.path.join(ROOT, ".venv", "Scripts", "python.exe")
 

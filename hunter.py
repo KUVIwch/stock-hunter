@@ -6,7 +6,15 @@ import subprocess
 import json
 import sys
 import os
-from datetime import datetime
+from datetime import datetime, time as dtime
+
+# Windows 终端 UTF-8 编码修复
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -69,9 +77,41 @@ def should_notify(mode: str, score: int) -> bool:
 
 
 def main():
-    code = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_CODE
-    name = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_NAME
-    mode = sys.argv[3] if len(sys.argv) > 3 else "manual"
+    # ── 命令分发 ──
+    CLI_COMMANDS = ("switch", "config", "resync")
+    MODES = ("pre", "midday", "close", "intraday", "manual")
+
+    if len(sys.argv) > 1 and sys.argv[1] in CLI_COMMANDS:
+        from cli import main as cli_main
+        cli_main()
+        return
+
+    # ── 参数解析 ──
+    if len(sys.argv) == 2 and sys.argv[1] in MODES:
+        # 计划任务风格: python hunter.py pre
+        mode = sys.argv[1]
+        code = DEFAULT_CODE
+        name = DEFAULT_NAME
+    elif len(sys.argv) > 1:
+        # 手动风格: python hunter.py 601126 "四方股份" [mode]
+        code = sys.argv[1]
+        name = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_NAME
+        mode = sys.argv[3] if len(sys.argv) > 3 else "manual"
+    else:
+        # 无参数，全部从 config 取
+        code = DEFAULT_CODE
+        name = DEFAULT_NAME
+        mode = "manual"
+
+    # 周末跳过
+    now = datetime.now()
+    if now.weekday() >= 5:
+        return
+
+    # 午休跳过 (11:30-13:00 休市)
+    t = now.time()
+    if mode == "intraday" and dtime(11, 30) < t < dtime(13, 0):
+        return
 
     mode_names = {
         "pre": "盘前扫描", "midday": "午盘简报",
@@ -79,7 +119,7 @@ def main():
     }
     mode_name = mode_names.get(mode, mode)
 
-    print(f"[{datetime.now():%H:%M:%S}] {mode_name} — {name}({code})")
+    print(f"[{now:%H:%M:%S}] {mode_name} — {name}({code})")
 
     # 第一步：跑分析
     report = run_analysis(code, name)
