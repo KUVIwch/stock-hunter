@@ -1,5 +1,5 @@
-"""
-通知推送模块 — 钉钉群机器人 Webhook
+﻿"""
+钉钉群机器人 Webhook 推送
 """
 import json
 import urllib.request
@@ -208,3 +208,4 @@ if __name__ == "__main__":
     print(f"测试发送: {'已发送 ✅' if ok else '失败 ❌'}")
     if ok:
         print("请查看钉钉「股票盯盘」群")
+

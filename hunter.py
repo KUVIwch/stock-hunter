@@ -1,6 +1,5 @@
-"""
-Stock Hunter — 自动化盯盘脚本
-供 Windows 任务计划 / 手动调用
+﻿"""
+Stock Hunter — 盯盘脚本，供 Windows 任务计划/手动调用
 """
 import subprocess
 import json
@@ -55,8 +54,13 @@ def run_analysis(code: str, name: str) -> dict:
 
 
 def get_score(report: dict) -> int:
-    """从报告中提取分数"""
+    """从报告中提取分数（优先加权总分）"""
     cl = report.get("Checklist", {})
+    # 优先读加权总分
+    weighted = cl.get("加权总分")
+    if weighted is not None:
+        return int(weighted)
+    # 兼容旧格式
     score_str = cl.get("总分", "0/8")
     try:
         return int(score_str.split("/")[0])
@@ -155,3 +159,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

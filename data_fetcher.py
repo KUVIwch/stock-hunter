@@ -1,6 +1,5 @@
-"""
-数据获取层 — 腾讯行情 (主力) + 东方财富资金流向 (辅助)
-纯 curl 管道，零代理依赖
+﻿"""
+数据获取层 — 腾讯行情 + 东方财富 + 百度。纯 curl，零代理依赖
 """
 import subprocess
 import json
@@ -367,3 +366,4 @@ if __name__ == "__main__":
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(print_report(report))
+

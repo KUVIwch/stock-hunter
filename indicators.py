@@ -1,6 +1,5 @@
-"""
-技术指标计算层 — 从 K 线 + 资金流向数据中提取信号
-不依赖任何外部 API，纯本地计算
+﻿"""
+技术指标。从 K 线+资金流向提取信号，纯本地计算
 """
 import math
 import sys
@@ -330,115 +329,223 @@ def generate_indicators(kline: list[dict], fund_flow: Optional[list[dict]] = Non
 #  Checklist 打分
 # ============================================================
 
-def score_checklist(ind: dict) -> dict:
-    """
-    七信号打分卡
-    返回: {总分, 信号列表, 建议}
-    """
-    score = 0
-    signals = []
 
-    # 1. 缩量 (量比 < 0.6)
-    if ind.get("量价", {}).get("量比", 1) < 0.6:
-        score += 1
-        signals.append({"名称": "缩量止跌", "状态": "✅", "说明": f"量比 {ind['量价']['量比']:.2f}"})
+# ============================================================
+#  信号权重表
+# ============================================================
+
+# 每个信号的权重（总和决定理论最高分）
+SIGNAL_WEIGHTS = {
+    "缩量止跌":   1.5,   # 缩量止跌
+    "MACD金叉":   1.5,   # MACD金叉
+    "布林下轨":   1.0,
+    "主力态度":   2.0,   # 资金面权重最高
+    "散户割肉":   1.0,
+    "情绪冰点":   0.5,   # 百度投票可信度有限
+    "获利盘极低": 0.5,
+    "低于成本线": 1.0,
+}
+
+MAX_WEIGHTED_SCORE = sum(SIGNAL_WEIGHTS.values())
+
+
+def _calc_confidence_shrink(ind: dict) -> tuple:
+    """缩量止跌置信度"""
+    ratio = ind.get("量价", {}).get("量比", 1)
+    if ratio < 0.3:
+        return 1.0, "量比 %.2f，极度缩量" % ratio
+    elif ratio < 0.45:
+        return 0.8, "量比 %.2f，显著缩量" % ratio
+    elif ratio < 0.6:
+        return 0.6, "量比 %.2f，接近缩量" % ratio
     else:
-        signals.append({"名称": "缩量止跌", "状态": "❌", "说明": f"量比 {ind['量价']['量比']:.2f}，不够缩"})
+        return 0.0, "量比 %.2f，不够缩" % ratio
 
-    # 2. MACD 金叉或底背离
+
+def _calc_confidence_macd(ind: dict) -> tuple:
+    """MACD金叉置信度"""
     macd = ind.get("MACD", {})
-    if macd.get("最近信号") == "golden" and macd.get("信号天数", 99) <= 3:
-        score += 1
-        signals.append({"名称": "MACD金叉", "状态": "✅", "说明": f"{macd['信号天数']}天前金叉"})
-    else:
-        signals.append({"名称": "MACD金叉", "状态": "❌", "说明": f"最近无金叉" if macd.get("最近信号") != "golden" else f"金叉已{macd['信号天数']}天"})
+    signal = macd.get("最近信号")
+    days = macd.get("信号天数", 99)
+    if signal == "golden" and days <= 1:
+        return 1.0, "昨日金叉"
+    elif signal == "golden" and days <= 3:
+        return 0.8, "%d天前金叉" % days
+    elif signal == "golden" and days <= 5:
+        return 0.5, "金叉已%d天，动能可能衰减" % days
+    elif signal == "golden":
+        return 0.2, "金叉已%d天，信号弱化" % days
+    bar_dir = macd.get("柱向", "")
+    if bar_dir == "红柱":
+        dif = macd.get("DIF", 0)
+        dea = macd.get("DEA", 0)
+        if dif and dea and dif > dea:
+            return 0.6, "已金叉（信号未记录），DIF>DEA"
+        if dif and dea and abs(dif - dea) < 0.5:
+            return 0.4, "DIF逼近DEA，即将金叉"
+    return 0.0, "最近无金叉"
 
-    # 3. 布林下轨
+
+def _calc_confidence_boll(ind: dict) -> tuple:
+    """布林下轨置信度"""
     boll = ind.get("布林带", {})
     pct_b = boll.get("位置%B", 50)
-    if pct_b is not None and pct_b < 10:
-        score += 1
-        signals.append({"名称": "布林下轨", "状态": "✅", "说明": f"位置 {pct_b}%，贴近下轨"})
-    elif pct_b is not None and pct_b < 20:
-        signals.append({"名称": "布林下轨", "状态": "⚠️", "说明": f"位置 {pct_b}%，接近下轨"})
+    if pct_b is None:
+        return 0.0, "布林数据不足"
+    if pct_b < 5:
+        return 1.0, "位置 %.1f%%，贴紧下轨" % pct_b
+    elif pct_b < 10:
+        return 0.8, "位置 %.1f%%，贴近下轨" % pct_b
+    elif pct_b < 20:
+        return 0.3, "位置 %.1f%%，接近下轨" % pct_b
     else:
-        signals.append({"名称": "布林下轨", "状态": "❌", "说明": f"位置 {pct_b}%，远离下轨"})
+        return 0.0, "位置 %.1f%%，远离下轨" % pct_b
 
-    # 4. 主力流出衰竭
+
+def _calc_confidence_fund(ind: dict) -> tuple:
+    """主力态度置信度"""
     fund = ind.get("资金", {})
+    main_5d = fund.get("近5日主力净流入", 0)
+    if main_5d > 2:
+        return 1.0, "近5日净流入 %.2f 亿，强力买入" % main_5d
+    elif main_5d > 0.5:
+        return 0.8, "近5日净流入 %.2f 亿" % main_5d
+    elif main_5d > 0:
+        return 0.6, "近5日微幅净流入 %.2f 亿" % main_5d
     if fund.get("主力流出衰竭"):
-        score += 1
-        signals.append({"名称": "主力流出衰竭", "状态": "✅", "说明": f"近5日仅 {fund['近5日主力净流入']:.2f} 亿"})
-    elif fund.get("近5日主力净流入", -99) > 0:
-        score += 1
-        signals.append({"名称": "主力态度", "状态": "✅", "说明": f"近5日净流入 {fund['近5日主力净流入']:.2f} 亿"})
-    elif fund.get("近5日主力净流入", 0) < -2:
-        signals.append({"名称": "主力流出衰竭", "状态": "❌", "说明": f"近5日净流出 {fund.get('近5日主力净流入', 0):.2f} 亿，仍在流出"})
-    else:
-        signals.append({"名称": "主力流出衰竭", "状态": "⚠️", "说明": f"近5日净流出 {fund.get('近5日主力净流入', 0):.2f} 亿"})
+        if abs(main_5d) < 0.2:
+            return 0.7, "近5日净流出仅 %.2f 亿，基本止住" % abs(main_5d)
+        else:
+            return 0.5, "近5日净流出 %.2f 亿，流出减缓" % abs(main_5d)
+    if main_5d < -2:
+        return 0.0, "近5日净流出 %.2f 亿，仍在大量流出" % abs(main_5d)
+    return 0.2, "近5日净流出 %.2f 亿" % abs(main_5d)
 
-    # 5. 散户割肉
-    if fund.get("散户割肉中"):
-        score += 1
-        signals.append({"名称": "散户割肉", "状态": "✅", "说明": f"近5日净卖出 {fund['近5日小单净流入']:.2f} 亿"})
-    else:
-        signals.append({"名称": "散户割肉", "状态": "❌", "说明": "散户尚未明显割肉"})
 
-    # 6. 散户看跌过半 (情绪冰点)
+def _calc_confidence_retail(ind: dict) -> tuple:
+    """散户割肉置信度"""
+    fund = ind.get("资金", {})
+    retail_5d = fund.get("近5日小单净流入", 0)
+    if retail_5d < -1:
+        return 1.0, "近5日净卖出 %.2f 亿，明显割肉" % abs(retail_5d)
+    elif retail_5d < -0.3:
+        return 0.7, "近5日净卖出 %.2f 亿" % abs(retail_5d)
+    elif retail_5d < 0:
+        return 0.4, "近5日微幅净卖出 %.2f 亿" % abs(retail_5d)
+    else:
+        return 0.0, "散户尚未明显割肉"
+
+
+def _calc_confidence_sentiment(ind: dict) -> tuple:
+    """情绪冰点置信度"""
     sentiment = ind.get("情绪", {})
-    if sentiment.get("看跌过半"):
-        score += 1
-        signals.append({"名称": "情绪冰点", "状态": "✅", "说明": f"看跌占比 {sentiment.get('看跌比例', 0):.0f}%，散户极度悲观"})
-    elif sentiment.get("看跌比例", 0) > 40:
-        signals.append({"名称": "情绪冰点", "状态": "⚠️", "说明": f"看跌占比 {sentiment.get('看跌比例', 0):.0f}%，接近冰点"})
-    elif "error" in sentiment:
-        signals.append({"名称": "情绪冰点", "状态": "⚠️", "说明": f"数据不可用"})
+    if "error" in sentiment:
+        return 0.0, "数据不可用"
+    bear_pct = sentiment.get("看跌比例", 50)
+    if bear_pct > 70:
+        return 1.0, "看跌占比 %.0f%%，散户极度悲观" % bear_pct
+    elif bear_pct > 50:
+        return 0.7, "看跌占比 %.0f%%，悲观占优" % bear_pct
+    elif bear_pct > 40:
+        return 0.3, "看跌占比 %.0f%%，接近冰点" % bear_pct
     else:
-        signals.append({"名称": "情绪冰点", "状态": "❌", "说明": f"看跌仅 {sentiment.get('看跌比例', 0):.0f}%，散户尚未恐慌"})
+        return 0.0, "看跌仅 %.0f%%，散户尚未恐慌" % bear_pct
 
-    # 7. 获利盘极低 (< 20%)
+
+def _calc_confidence_profit(ind: dict) -> tuple:
+    """获利盘极低置信度"""
     chip = ind.get("筹码", {})
     profit = chip.get("获利盘比例", 50)
-    if profit < 15:
-        score += 1
-        signals.append({"名称": "获利盘极低", "状态": "✅", "说明": f"仅 {profit}% 持仓者盈利"})
+    if profit < 10:
+        return 1.0, "仅 %d%% 持仓者盈利，极度套劳" % profit
+    elif profit < 15:
+        return 0.8, "仅 %d%% 持仓者盈利" % profit
     elif profit < 25:
-        signals.append({"名称": "获利盘极低", "状态": "⚠️", "说明": f"仅 {profit}% 持仓者盈利，接近阈值"})
+        return 0.3, "仅 %d%% 持仓者盈利，接近阈值" % profit
     else:
-        signals.append({"名称": "获利盘极低", "状态": "❌", "说明": f"{profit}% 持仓者盈利，套牢盘不够"})
+        return 0.0, "%d%% 持仓者盈利，套劳盘不够" % profit
 
-    # 8. 价格低于密集成本线
+
+def _calc_confidence_cost(ind: dict) -> tuple:
+    """低于成本线置信度"""
+    chip = ind.get("筹码", {})
     vwap = chip.get("密集成交中枢", 0)
-    current_price = chip.get("_current_price", 0)
-    if vwap and chip.get("价格偏离中枢", 0) < -10:
-        score += 1
-        signals.append({"名称": "低于成本线", "状态": "✅", "说明": f"偏离中枢 {chip['价格偏离中枢']}%，大幅低于均成本"})
-    elif vwap and chip.get("价格偏离中枢", 0) < 0:
-        signals.append({"名称": "低于成本线", "状态": "⚠️", "说明": f"偏离中枢 {chip['价格偏离中枢']}%"})
+    deviation = chip.get("价格偏离中枢", 0)
+    if not vwap:
+        return 0.0, "筹码数据不足"
+    if deviation < -15:
+        return 1.0, "偏离中枢 %.1f%%，深度破位" % deviation
+    elif deviation < -10:
+        return 0.8, "偏离中枢 %.1f%%，大幅低于均成本" % deviation
+    elif deviation < -5:
+        return 0.5, "偏离中枢 %.1f%%，接近成本线" % deviation
+    elif deviation < 0:
+        return 0.2, "偏离中枢 %.1f%%，微弱低于均成本" % deviation
     else:
-        signals.append({"名称": "低于成本线", "状态": "❌", "说明": "仍在均成本上方"})
+        return 0.0, "仍在均成本上方"
 
-    # --- 建议 (8信号) ---
-    if score >= 6:
-        suggestion = "🔫 猎物进入射程，可考虑 2 成观察底仓"
-    elif score >= 5:
+
+def score_checklist(ind: dict) -> dict:
+    """
+    八信号加权打分卡
+    返回: {总分, 加权总分, 信号列表(含置信度), 建议}
+    """
+    raw_score = 0
+    weighted_score = 0.0
+    signals = []
+
+    calculators = [
+        ("缩量止跌", _calc_confidence_shrink),
+        ("MACD金叉", _calc_confidence_macd),
+        ("布林下轨", _calc_confidence_boll),
+        ("主力态度", _calc_confidence_fund),
+        ("散户割肉", _calc_confidence_retail),
+        ("情绪冰点", _calc_confidence_sentiment),
+        ("获利盘极低", _calc_confidence_profit),
+        ("低于成本线", _calc_confidence_cost),
+    ]
+
+    for name, calc_fn in calculators:
+        confidence, detail = calc_fn(ind)
+        weight = SIGNAL_WEIGHTS.get(name, 1.0)
+        contrib = round(confidence * weight, 2)
+        weighted_score += contrib
+
+        if confidence >= 0.6:
+            raw_score += 1
+            status = "✅"
+        elif confidence >= 0.2:
+            status = "⚠️"
+        else:
+            status = "❌"
+
+        signals.append({
+            "名称": name,
+            "状态": status,
+            "说明": detail,
+            "权重": weight,
+            "置信度": round(confidence, 2),
+            "加权得分": contrib,
+        })
+
+    pct = weighted_score / MAX_WEIGHTED_SCORE * 100 if MAX_WEIGHTED_SCORE > 0 else 0
+    if pct >= 75:
+        suggestion = "🔫 猕物进入射程，可考虑 2 成观察底仓"
+    elif pct >= 60:
         suggestion = "👀 左侧观察区，多个信号接近触发，密切关注"
-    elif score >= 4:
+    elif pct >= 40:
         suggestion = "⏳ 部分信号满足，继续等待"
     else:
         suggestion = "🛑 信号不足，继续观望"
 
     return {
-        "总分": f"{score}/8",
+        "总分": "%d/8" % raw_score,
+        "加权总分": round(weighted_score, 1),
+        "最大加权分": MAX_WEIGHTED_SCORE,
+        "得分率": round(pct, 1),
         "信号": signals,
         "建议": suggestion,
     }
-
-
-# ============================================================
-#  工具函数
-# ============================================================
-
 def _describe_shrink(ratio: float) -> str:
     if ratio < 0.3:
         return "极度缩量（只有均量 3 成）"
@@ -468,3 +575,4 @@ def _describe_trend(recent: float, prior: float) -> str:
     if recent < prior and recent > 0:
         return "流入减缓"
     return "稳定"
+
