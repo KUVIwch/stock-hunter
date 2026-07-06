@@ -1,5 +1,8 @@
 """
 runtime.py — Stock Hunter 运行时内核
+
+检测规则列表：
+  ✓ 001 尾盘偷袭 — 收盘后自动检测
 """
 import asyncio, json, os, sys
 from datetime import datetime
@@ -13,6 +16,7 @@ from event_bus import EventBus, EVENT_SCORE_CHANGE, EVENT_SCHEDULED, EVENT_HEALT
 from data_manager import DataManager
 from strategy_engine import StrategyEngine
 from health_monitor import HealthMonitor
+from detector import run_detection
 
 
 def make_notify_handler(state: RuntimeState):
@@ -54,7 +58,11 @@ def make_notify_handler(state: RuntimeState):
         if severity == "warning":
             _do_push_raw(state, "数据源告警: %s" % source, message)
 
-    return on_score_change, on_scheduled, on_health_alert
+    def on_alert(source: str, message: str, **kw):
+        """检测规则触发的告警"""
+        _do_push_raw(state, "检测告警: %s" % source, message)
+
+    return on_score_change, on_scheduled, on_health_alert, on_alert
 
 
 def _do_push(state: RuntimeState, title: str, checklist: dict):
@@ -86,10 +94,11 @@ async def main_loop(state: RuntimeState):
     se = StrategyEngine(state, bus)
     hm = HealthMonitor(state, bus)
 
-    on_score, on_sched, on_health = make_notify_handler(state)
+    on_score, on_sched, on_health, on_alert = make_notify_handler(state)
     bus.on(EVENT_SCORE_CHANGE, on_score)
     bus.on(EVENT_SCHEDULED, on_sched)
     bus.on(EVENT_HEALTH_ALERT, on_health)
+    bus.on("alert", on_alert)
 
     print("[Runtime] 启动: %s(%s)" % (state.stock_name, state.stock_code))
     print("[Runtime] 当前时段: %s" % state.trading_session)
@@ -106,6 +115,7 @@ async def main_loop(state: RuntimeState):
 
     schedule_times = {"09:25:00": "pre", "11:30:00": "midday", "15:05:00": "close"}
     _last_scheduled = {}
+    _detection_ran_today = False  # 每天只跑一次检测
     tick = 0
 
     while state.running:
@@ -117,13 +127,21 @@ async def main_loop(state: RuntimeState):
                 hm.check()
 
             now_str = datetime.now().strftime("%H:%M:%S")
+            today = datetime.now().strftime("%Y%m%d")
+
+            # 定时任务
             for sched_time, mode in schedule_times.items():
                 if now_str == sched_time:
-                    today = datetime.now().strftime("%Y%m%d")
                     if _last_scheduled.get(mode) != today:
                         _last_scheduled[mode] = today
                         print("[Scheduler] %s" % mode)
                         se.on_scheduled(mode)
+
+            # 收盘后运行检测规则（15:05 后，每天一次）
+            if now_str >= "15:05:00" and not _detection_ran_today:
+                _detection_ran_today = True
+                print("[Detector] 运行检测规则...")
+                run_detection(state, bus)
 
             if tick % 150 == 0:
                 print("[Heartbeat] %s | score=%s | session=%s" % (datetime.now().strftime("%H:%M:%S"), state.score_str, state.trading_session))
